@@ -15,7 +15,7 @@ public class PackMT extends JavaPlugin {
     @Override
     public void onEnable() {
         // 1. Инициализация конфига
-        saveDefaultConfig(); // Создает config.yml, если его нет
+        saveDefaultConfig();
         ConfigManager.load(this);
 
         // 2. Создание рабочих директорий
@@ -24,29 +24,41 @@ public class PackMT extends JavaPlugin {
         // 3. Инициализация главного сборщика
         packBuilder = new PackBuilder(this);
 
-        // 4. Запуск встроенного веб-сервера для раздачи архивов
+        // 4. Запуск встроенного веб-сервера
         httpServer = new LocalHttpServer(this);
         httpServer.start();
 
-        // 5. Регистрация команд и слушателей событий
+        // 5. Регистрация команд и слушателей
         getCommand("rp").setExecutor(new PackCommand(this, packBuilder));
+        getServer().getPluginManager().registerEvents(new mt.pack.gui.SettingsMenu(), this);
         getServer().getPluginManager().registerEvents(new PlayerListener(this, packBuilder), this);
+
+        // 6. === АВТОСБОРКА ПРИ СТАРТЕ ===
+        if (ConfigManager.isAutoBuildOnStart()) {
+            getLogger().info("Настройка auto-build-on-start включена. Запускаю фоновую сборку...");
+
+            // Запускаем строго асинхронно, чтобы не заблокировать запуск сервера!
+            getServer().getScheduler().runTaskAsynchronously(this, () -> {
+                boolean success = packBuilder.buildPack();
+                if (success) {
+                    getLogger().info("Фоновая сборка ресурс-пака при запуске успешно завершена!");
+                } else {
+                    getLogger().severe("Ошибка при фоновой сборке ресурс-пака при запуске!");
+                }
+            });
+        }
 
         getLogger().info("PackMT успешно запущен! MT Studio работает.");
     }
 
     @Override
     public void onDisable() {
-        // Обязательно тушим веб-сервер, чтобы порт 8080 освободился
         if (httpServer != null) {
             httpServer.stop();
         }
         getLogger().info("PackMT выключен.");
     }
 
-    /**
-     * Создает необходимые папки внутри plugins/PackMT/
-     */
     private void createFolders() {
         String[] folders = {"sources", "builds", "backups", "temp"};
         for (String folder : folders) {

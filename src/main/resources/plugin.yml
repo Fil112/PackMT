@@ -1,5 +1,5 @@
-name: Packmt
-version: 1.0.0
+name: PackMT
+version: 1.1
 main: mt.pack.PackMT
 api-version: '1.16'
 author: MT Studio
@@ -8,10 +8,33 @@ description: Умный менеджер и сборщик ресурс-пако
 commands:
   rp:
     description: Главная команда управления ресурс-паками
-    usage: /rp <reload|update>
+    usage: /rp <reload|update|ip|menu>
     aliases: [packmt]
 
 permissions:
+  # Главное админское право, включает в себя все остальные
   packmt.admin:
-    description: Разрешает использовать команду /rp reload
+    description: Полный доступ ко всем командам PackMT
+    default: op
+    children:
+      packmt.command.reload: true
+      packmt.command.update: true
+      packmt.command.ip: true
+      packmt.command.menu: true
+
+  # Индивидуальные права для каждой подкоманды
+  packmt.command.reload:
+    description: Разрешает пересборку ресурс-пака (/rp reload)
+    default: op
+
+  packmt.command.update:
+    description: Разрешает принудительно обновлять пак у себя (/rp update)
+    default: true # true означает, что доступ есть у всех игроков по умолчанию
+
+  packmt.command.ip:
+    description: Разрешает просматривать ссылку и порт (/rp ip)
+    default: op
+
+  packmt.command.menu:
+    description: Разрешает открывать меню настроек (/rp menu)
     default: op
