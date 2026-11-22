@@ -8,28 +8,31 @@ import java.util.List;
 
 public class ConfigManager {
 
-    private static PackMT pluginInstance; // Сохраняем инстанс плагина для метода save()
-
     private static int httpPort = 8080;
-    private static String downloadUrl = "http://127.0.0.1:8080/download";
     private static boolean autoBackup = true;
-    private static boolean autoBuildOnStart = true;
-    private static boolean autoUpdateProperties = true;
-    private static boolean safeIoMode = false; // Новая настройка для 1.1
+    private static boolean debug = false;
+    private static boolean dropboxEmulation = false;
+    private static boolean antiLeak = false;
     private static List<String> activePacks = new ArrayList<>();
+    private static String downloadUrl = "http://127.0.0.1:8080/download";
 
     public static void load(PackMT plugin) {
-        pluginInstance = plugin;
         plugin.reloadConfig();
         FileConfiguration config = plugin.getConfig();
 
         httpPort = config.getInt("settings.http-port", 8080);
-        downloadUrl = config.getString("settings.host-url", "http://127.0.0.1") + ":" + httpPort + "/download";
-
         autoBackup = config.getBoolean("settings.auto-backup", true);
-        autoBuildOnStart = config.getBoolean("settings.auto-build-on-start", true);
-        autoUpdateProperties = config.getBoolean("settings.auto-update-properties", true);
-        safeIoMode = config.getBoolean("settings.safe-io-mode", false);
+        debug = config.getBoolean("settings.debug", false);
+        dropboxEmulation = config.getBoolean("settings.dropbox-emulation", false);
+        antiLeak = config.getBoolean("settings.anti-leak", false);
+
+        String hostUrl = config.getString("settings.host-url", "http://127.0.0.1").trim();
+        if (hostUrl.endsWith("/")) {
+            hostUrl = hostUrl.substring(0, hostUrl.length() - 1);
+        }
+
+        String endpoint = dropboxEmulation ? "/s/pack.zip?dl=1" : "/download";
+        downloadUrl = hostUrl + ":" + httpPort + endpoint;
 
         List<String> packs = config.getStringList("active-packs");
         if (packs != null) {
@@ -40,44 +43,39 @@ public class ConfigManager {
         }
     }
 
-    // --- ГЕТТЕРЫ ---
-    public static int getHttpPort() { return httpPort; }
-    public static String getDownloadUrl() { return downloadUrl; }
-    public static boolean isAutoBackupEnabled() { return autoBackup; }
-    public static boolean isAutoBuildOnStart() { return autoBuildOnStart; }
-    public static boolean isAutoUpdateProperties() { return autoUpdateProperties; }
-    public static boolean isSafeIoMode() { return safeIoMode; }
-    public static List<String> getActivePacks() { return activePacks; }
-
-    // --- СЕТТЕРЫ С АВТОСОХРАНЕНИЕМ ---
-
-    public static void setAutoBackup(boolean value) {
-        autoBackup = value;
-        saveProperty("settings.auto-backup", value);
+    public static int getHttpPort() {
+        return httpPort;
     }
 
-    public static void setAutoBuildOnStart(boolean value) {
-        autoBuildOnStart = value;
-        saveProperty("settings.auto-build-on-start", value);
+    public static boolean isAutoBackupEnabled() {
+        return autoBackup;
     }
 
-    public static void setAutoUpdateProperties(boolean value) {
-        autoUpdateProperties = value;
-        saveProperty("settings.auto-update-properties", value);
+    public static boolean isDebug() {
+        return debug;
     }
 
-    public static void setSafeIoMode(boolean value) {
-        safeIoMode = value;
-        saveProperty("settings.safe-io-mode", value);
+    public static boolean isDropboxEmulation() {
+        return dropboxEmulation;
     }
 
-    /**
-     * Внутренний метод для записи значения в конфиг и сохранения файла.
-     */
-    private static void saveProperty(String path, Object value) {
-        if (pluginInstance != null) {
-            pluginInstance.getConfig().set(path, value);
-            pluginInstance.saveConfig();
+    public static boolean isAntiLeakEnabled() {
+        return antiLeak;
+    }
+
+    public static List<String> getActivePacks() {
+        return activePacks;
+    }
+
+    public static String getDownloadUrl() {
+        return downloadUrl;
+    }
+
+    public static String getDownloadUrl(String versionTarget) {
+        if (versionTarget == null || versionTarget.isEmpty()) {
+            return downloadUrl;
         }
+        String separator = downloadUrl.contains("?") ? "&" : "?";
+        return downloadUrl + separator + "v=" + versionTarget;
     }
 }

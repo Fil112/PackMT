@@ -1,85 +1,163 @@
 package mt.pack.builder;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import mt.pack.PackMT;
 import mt.pack.util.BackupUtil;
 import mt.pack.util.ConfigManager;
 import mt.pack.util.HashUtil;
-import mt.pack.util.ServerPropertiesUtil;
+import mt.pack.util.VersionResolver;
 import org.apache.commons.io.FileUtils;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileReader;
+import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 public class PackBuilder {
 
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final JsonParser JSON_PARSER = new JsonParser();
+
     private final PackMT plugin;
     private String currentHash = "";
+    private final Map<String, String> versionHashes = new LinkedHashMap<>();
 
     public PackBuilder(PackMT plugin) {
         this.plugin = plugin;
     }
 
     public boolean buildPack() {
-        plugin.getLogger().info("Начинаем процесс сборки ресурс-пака...");
-
+        long totalStart = System.currentTimeMillis();
         File dataFolder = plugin.getDataFolder();
         File sourcesDir = new File(dataFolder, "sources");
+        File versionsDir = new File(sourcesDir, "versions");
         File buildsDir = new File(dataFolder, "builds");
-        File finalZip = new File(buildsDir, "final.zip");
-        File tempDir = new File(dataFolder, "temp"); // Временная папка для склейки
+        File tempDir = new File(dataFolder, "temp");
+        File configFile = new File(dataFolder, "config.yml");
+
+        long lastConfigUpdate = configFile.exists() ? configFile.lastModified() : 0;
+        long baseSourcesUpdate = getBaseSourcesModifiedTime(sourcesDir);
 
         try {
-            // Делаем бэкап старой сборки, если админ включил это в конфиге
-            if (finalZip.exists() && ConfigManager.isAutoBackupEnabled()) {
-                BackupUtil.createBackup(finalZip, new File(dataFolder, "backups"));
-            }
+            // 1. Базовая сборка (final.zip)
+            File finalZip = new File(buildsDir, "final.zip");
+            boolean needBaseRebuild = !finalZip.exists()
+                    || finalZip.lastModified() <= baseSourcesUpdate
+                    || finalZip.lastModified() <= lastConfigUpdate;
 
-            // Готовим чистую временную папку
-            if (tempDir.exists()) {
-                FileUtils.cleanDirectory(tempDir); // Магия Apache Commons IO
+            if (!needBaseRebuild) {
+                currentHash = HashUtil.calculateSHA1(finalZip);
+                plugin.getLogger().info("[SmartCache] Базовый пак актуален, сборка пропущена. SHA-1: " + currentHash);
             } else {
-                tempDir.mkdirs();
-            }
-
-            List<String> activePacks = ConfigManager.getActivePacks();
-
-            // Склеиваем все паки в один
-            for (String packName : activePacks) {
-                File sourceItem = new File(sourcesDir, packName);
-
-                if (!sourceItem.exists()) {
-                    plugin.getLogger().warning("Исходник не найден, пропускаем: " + packName);
-                    continue;
+                long stepStart = System.currentTimeMillis();
+                if (finalZip.exists() && ConfigManager.isAutoBackupEnabled()) {
+                    BackupUtil.createBackup(finalZip, new File(dataFolder, "backups"));
                 }
 
-                plugin.getLogger().info("Мердж источника: " + packName);
-                PackMerger.mergeInto(sourceItem, tempDir);
+                prepareTempDir(tempDir);
+                mergeBasePacks(sourcesDir, tempDir);
+
+                // прогоняем через анти-слив перед запаковкой
+                if (ConfigManager.isAntiLeakEnabled()) {
+                    PackProtector.protect(tempDir);
+                }
+
+                packToZip(tempDir, finalZip);
+                currentHash = HashUtil.calculateSHA1(finalZip);
+
+                if (ConfigManager.isDebug()) {
+                    plugin.getLogger().info("[DEBUG Build] Базовый final.zip собран за "
+                            + (System.currentTimeMillis() - stepStart) + " мс (" + finalZip.length() + " байт)");
+                }
+                plugin.getLogger().info("Базовый пак собран! SHA-1: " + currentHash);
             }
 
-            // Упаковываем всё обратно в красивый ZIP-архив
-            packToZip(tempDir, finalZip);
+            // 2. Мультиверсионные сборки (sources/versions/*)
+            versionHashes.clear();
+            if (versionsDir.exists() && versionsDir.isDirectory()) {
+                File[] versionEntries = versionsDir.listFiles();
+                if (versionEntries != null) {
+                    for (File entry : versionEntries) {
+                        String rawName = entry.getName();
+                        if (rawName.endsWith("_extracted")) continue;
 
-            // Считаем хэш для майнкрафта
-            currentHash = HashUtil.calculateSHA1(finalZip);
-            plugin.getLogger().info("Сборка успешно завершена! SHA-1: " + currentHash);
+                        String targetName = rawName.endsWith(".zip")
+                                ? rawName.substring(0, rawName.length() - 4)
+                                : rawName;
 
-            // Убираем за собой мусор
-            FileUtils.deleteDirectory(tempDir);
+                        File targetZip = new File(buildsDir, "pack_" + targetName + ".zip");
+                        long versionUpdate = getLatestModifiedTime(entry);
 
-            // --- НОВЫЙ БЛОК: Интеграция с server.properties ---
-            // Записываем ссылку и хэш в корень сервера, чтобы ванильные клиенты тоже могли качать пак
-            if (ConfigManager.isAutoUpdateProperties()) {
-                String downloadUrl = ConfigManager.getDownloadUrl();
-                ServerPropertiesUtil.updateProperties(downloadUrl, currentHash);
+                        boolean needVersionRebuild = !targetZip.exists()
+                                || targetZip.lastModified() <= baseSourcesUpdate
+                                || targetZip.lastModified() <= versionUpdate
+                                || targetZip.lastModified() <= lastConfigUpdate;
+
+                        if (!needVersionRebuild) {
+                            String cachedHash = HashUtil.calculateSHA1(targetZip);
+                            versionHashes.put(targetName, cachedHash);
+                            if (ConfigManager.isDebug()) {
+                                plugin.getLogger().info("[SmartCache] Версия [" + targetName + "] взята из кэша. SHA-1: " + cachedHash);
+                            }
+                            continue;
+                        }
+
+                        long stepStart = System.currentTimeMillis();
+                        prepareTempDir(tempDir);
+                        mergeBasePacks(sourcesDir, tempDir);
+
+                        // запоминаем время mcmeta до накатки патча версии
+                        File mcmeta = new File(tempDir, "pack.mcmeta");
+                        long mcmetaBefore = mcmeta.exists() ? mcmeta.lastModified() : -1;
+
+                        plugin.getLogger().info("Мердж версионного слоя [" + targetName + "]...");
+                        PackMerger.mergeInto(entry, tempDir);
+
+                        // если слой версии не принес свой pack.mcmeta — ставим нужный pack_format сами
+                        boolean hasCustomMcmeta = mcmeta.exists() && mcmeta.lastModified() != mcmetaBefore;
+                        if (!hasCustomMcmeta) {
+                            int targetFormat = VersionResolver.resolvePackFormat(targetName);
+                            patchPackFormat(mcmeta, targetFormat);
+                        }
+
+                        if (ConfigManager.isAntiLeakEnabled()) {
+                            PackProtector.protect(tempDir);
+                        }
+
+                        packToZip(tempDir, targetZip);
+                        String vHash = HashUtil.calculateSHA1(targetZip);
+                        versionHashes.put(targetName, vHash);
+
+                        if (ConfigManager.isDebug()) {
+                            plugin.getLogger().info("[DEBUG Build] Пак [" + targetName + "] собран за "
+                                    + (System.currentTimeMillis() - stepStart) + " мс (" + targetZip.length() + " байт)");
+                        }
+                        plugin.getLogger().info("Сборка для [" + targetName + "] готова! SHA-1: " + vHash);
+                    }
+                }
             }
 
+            if (tempDir.exists()) {
+                FileUtils.deleteDirectory(tempDir);
+            }
+
+            if (ConfigManager.isDebug()) {
+                plugin.getLogger().info("[DEBUG Build] Весь цикл buildPack() завершен за "
+                        + (System.currentTimeMillis() - totalStart) + " мс. Активных версий: " + versionHashes.size());
+            }
             return true;
 
         } catch (Exception e) {
@@ -93,51 +171,127 @@ public class PackBuilder {
         return currentHash;
     }
 
-    /**
-     * Упаковывает содержимое директории в ZIP-архив.
-     * Теперь поддерживает Safe I/O режим для защиты SSD от отвала.
-     */
+    public String getHashForTarget(String target) {
+        if (target != null && versionHashes.containsKey(target)) {
+            return versionHashes.get(target);
+        }
+        return currentHash;
+    }
+
+    public Set<String> getAvailableTargets() {
+        return Collections.unmodifiableSet(versionHashes.keySet());
+    }
+
+    private void prepareTempDir(File tempDir) throws IOException {
+        if (tempDir.exists()) {
+            FileUtils.cleanDirectory(tempDir);
+        } else {
+            tempDir.mkdirs();
+        }
+    }
+
+    private void mergeBasePacks(File sourcesDir, File tempDir) {
+        List<String> activePacks = ConfigManager.getActivePacks();
+        for (String packName : activePacks) {
+            File sourceItem = new File(sourcesDir, packName);
+            if (!sourceItem.exists()) {
+                plugin.getLogger().warning("Исходник не найден, пропускаем: " + packName);
+                continue;
+            }
+            if (ConfigManager.isDebug()) {
+                plugin.getLogger().info("[DEBUG Build] Мердж базового источника: " + packName);
+            }
+            PackMerger.mergeInto(sourceItem, tempDir);
+        }
+    }
+
+    private void patchPackFormat(File mcmetaFile, int packFormat) {
+        try {
+            JsonObject root;
+            if (mcmetaFile.exists()) {
+                try (FileReader reader = new FileReader(mcmetaFile)) {
+                    root = JSON_PARSER.parse(reader).getAsJsonObject();
+                }
+            } else {
+                root = new JsonObject();
+            }
+
+            JsonObject packObj = root.has("pack") && root.get("pack").isJsonObject()
+                    ? root.getAsJsonObject("pack")
+                    : new JsonObject();
+
+            packObj.addProperty("pack_format", packFormat);
+            if (!packObj.has("description")) {
+                packObj.addProperty("description", "PackMT Resource Pack");
+            }
+            root.add("pack", packObj);
+
+            try (FileWriter writer = new FileWriter(mcmetaFile)) {
+                GSON.toJson(root, writer);
+            }
+
+            if (ConfigManager.isDebug()) {
+                plugin.getLogger().info("[DEBUG Build] Автоматически выставлен pack_format: " + packFormat);
+            }
+        } catch (Exception e) {
+            plugin.getLogger().warning("Не удалось обновить pack_format в pack.mcmeta: " + e.getMessage());
+        }
+    }
+
+    private long getBaseSourcesModifiedTime(File sourcesDir) {
+        long latest = 0;
+        for (String packName : ConfigManager.getActivePacks()) {
+            File item = new File(sourcesDir, packName);
+            long mod = getLatestModifiedTime(item);
+            if (mod > latest) {
+                latest = mod;
+            }
+        }
+        return latest;
+    }
+
+    private long getLatestModifiedTime(File target) {
+        if (!target.exists()) {
+            return 0;
+        }
+        if (target.isFile()) {
+            return target.lastModified();
+        }
+
+        final long[] latestTime = {0};
+        try {
+            Files.walk(target.toPath()).forEach(path -> {
+                long mod = path.toFile().lastModified();
+                if (mod > latestTime[0]) {
+                    latestTime[0] = mod;
+                }
+            });
+        } catch (IOException e) {
+            return Long.MAX_VALUE;
+        }
+        return latestTime[0];
+    }
+
     private void packToZip(File sourceDir, File zipFile) throws IOException {
-        // Создаем родительские папки для итогового архива, если их вдруг нет
         if (!zipFile.getParentFile().exists()) {
             zipFile.getParentFile().mkdirs();
         }
-
-        // Читаем настройки безопасного режима
-        boolean safeIo = ConfigManager.isSafeIoMode();
-        AtomicInteger fileCount = new AtomicInteger(0);
 
         try (FileOutputStream fos = new FileOutputStream(zipFile);
              ZipOutputStream zos = new ZipOutputStream(fos)) {
 
             Path sourcePath = sourceDir.toPath();
-
-            // Проходимся по всем файлам во временной директории
             Files.walk(sourcePath)
-                    .filter(path -> !Files.isDirectory(path)) // Берем только сами файлы
+                    .filter(path -> !Files.isDirectory(path))
                     .forEach(path -> {
-                        // Вычисляем относительный путь и обязательно меняем \ на / для мультиплатформенности
                         String zipEntryName = sourcePath.relativize(path).toString().replace("\\", "/");
-
                         try {
-                            // Создаем новую запись в архиве и копируем байты
                             ZipEntry zipEntry = new ZipEntry(zipEntryName);
                             zos.putNextEntry(zipEntry);
                             Files.copy(path, zos);
                             zos.closeEntry();
-
-                            // --- Safe I/O Режим ---
-                            // Если включено, даем диску 15 миллисекунд "передохнуть" каждые 50 файлов
-                            if (safeIo && fileCount.incrementAndGet() % 50 == 0) {
-                                try {
-                                    Thread.sleep(15);
-                                } catch (InterruptedException ignored) {
-                                    // Просто игнорим, если поток прервали досрочно
-                                }
-                            }
-
                         } catch (IOException e) {
-                            plugin.getLogger().severe("Ошибка при упаковке файла в архив: " + path.toString());
+                            plugin.getLogger().severe("Ошибка при упаковке файла: " + path);
                             e.printStackTrace();
                         }
                     });

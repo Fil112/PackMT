@@ -3,13 +3,22 @@ package mt.pack;
 import mt.pack.builder.PackBuilder;
 import mt.pack.util.ConfigManager;
 import mt.pack.util.VersionAdapter;
+import mt.pack.util.VersionResolver;
+import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 
-public class PackCommand implements CommandExecutor {
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+
+public class PackCommand implements CommandExecutor, TabCompleter {
 
     private final PackMT plugin;
     private final PackBuilder packBuilder;
@@ -28,10 +37,9 @@ public class PackCommand implements CommandExecutor {
 
         if (args.length == 0) {
             sender.sendMessage(ChatColor.GOLD + "=== Управление PackMT ===");
-            sender.sendMessage(ChatColor.YELLOW + "/rp reload " + ChatColor.WHITE + "- Пересобрать ресурс-пак");
+            sender.sendMessage(ChatColor.YELLOW + "/rp reload " + ChatColor.WHITE + "- Перезагрузить конфиг и пересобрать пак");
             sender.sendMessage(ChatColor.YELLOW + "/rp update " + ChatColor.WHITE + "- Принудительно обновить пак у себя");
-            sender.sendMessage(ChatColor.YELLOW + "/rp menu " + ChatColor.WHITE + "- Открыть настройки плагина");
-            sender.sendMessage(ChatColor.YELLOW + "/rp ip " + ChatColor.WHITE + "- Узнать ссылку и IP раздачи");
+            sender.sendMessage(ChatColor.YELLOW + "/rp update all " + ChatColor.WHITE + "- Принудительно обновить пак у всех игроков");
             return true;
         }
 
@@ -39,12 +47,13 @@ public class PackCommand implements CommandExecutor {
 
         switch (subCommand) {
             case "reload":
-                sender.sendMessage(ChatColor.YELLOW + "Начинаю процесс пересборки ресурс-пака...");
+                ConfigManager.load(plugin);
+                sender.sendMessage(ChatColor.YELLOW + "Конфиг обновлен. Начинаю процесс сборки ресурс-пака...");
                 plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
                     boolean success = packBuilder.buildPack();
                     plugin.getServer().getScheduler().runTask(plugin, () -> {
                         if (success) {
-                            sender.sendMessage(ChatColor.GREEN + "Ресурс-пак успешно пересобран! Хэш обновлен.");
+                            sender.sendMessage(ChatColor.GREEN + "Ресурс-пак успешно собран! Хэш обновлен.");
                         } else {
                             sender.sendMessage(ChatColor.RED + "Ошибка при пересборке! Проверьте консоль.");
                         }
@@ -53,52 +62,83 @@ public class PackCommand implements CommandExecutor {
                 break;
 
             case "update":
+                String baseHash = packBuilder.getCurrentHash();
+                if (baseHash == null || baseHash.isEmpty()) {
+                    sender.sendMessage(ChatColor.RED + "Ресурс-пак еще не собран! Сначала пропишите /rp reload");
+                    return true;
+                }
+
+                if (args.length >= 2 && args[1].equalsIgnoreCase("all")) {
+                    Collection<? extends Player> onlinePlayers = Bukkit.getOnlinePlayers();
+                    if (onlinePlayers.isEmpty()) {
+                        sender.sendMessage(ChatColor.YELLOW + "На сервере сейчас нет игроков онлайн.");
+                        return true;
+                    }
+
+                    for (Player targetPlayer : onlinePlayers) {
+                        String vTarget = VersionResolver.resolveTargetForPlayer(targetPlayer, packBuilder.getAvailableTargets());
+                        String vHash = packBuilder.getHashForTarget(vTarget);
+                        String vUrl = ConfigManager.getDownloadUrl(vTarget);
+
+                        VersionAdapter.sendPack(targetPlayer, vUrl, vHash);
+                        targetPlayer.sendMessage(ChatColor.YELLOW + "Администратор запустил обновление ресурс-пака сервера...");
+                    }
+
+                    sender.sendMessage(ChatColor.GREEN + "Актуальный ресурс-пак отправлен всем игрокам (" + onlinePlayers.size() + " чел.).");
+                    if (ConfigManager.isDebug()) {
+                        plugin.getLogger().info("[DEBUG] Массовая рассылка (/rp update all) выполнена для " + onlinePlayers.size() + " игроков.");
+                    }
+                    return true;
+                }
+
                 if (!(sender instanceof Player)) {
-                    sender.sendMessage(ChatColor.RED + "Эту команду может выполнить только игрок в игре!");
+                    sender.sendMessage(ChatColor.RED + "Из консоли используйте: /rp update all");
                     return true;
                 }
 
                 Player player = (Player) sender;
-                String currentHash = packBuilder.getCurrentHash();
-                if (currentHash == null || currentHash.isEmpty()) {
-                    player.sendMessage(ChatColor.RED + "Ресурс-пак еще не собран! Сначала пропишите /rp reload");
-                    return true;
-                }
+                String vTarget = VersionResolver.resolveTargetForPlayer(player, packBuilder.getAvailableTargets());
+                String vHash = packBuilder.getHashForTarget(vTarget);
+                String vUrl = ConfigManager.getDownloadUrl(vTarget);
 
-                String downloadUrl = ConfigManager.getDownloadUrl();
-                player.sendMessage(ChatColor.YELLOW + "Отправляю актуальную версию ресурс-пака...");
-                VersionAdapter.sendPack(player, downloadUrl, currentHash);
-                break;
-
-            case "ip":
-            case "link":
-                String currentUrl = ConfigManager.getDownloadUrl();
-                sender.sendMessage(ChatColor.GOLD + "=== Информация о сервере PackMT ===");
-                sender.sendMessage(ChatColor.YELLOW + "HTTP Порт: " + ChatColor.WHITE + ConfigManager.getHttpPort());
-                sender.sendMessage(ChatColor.YELLOW + "Ссылка раздачи: " + ChatColor.GREEN + currentUrl);
-
-                if (packBuilder.getCurrentHash() == null || packBuilder.getCurrentHash().isEmpty()) {
-                    sender.sendMessage(ChatColor.RED + "Внимание: Ресурс-пак еще не собран!");
-                } else {
-                    // Обрезаем хэш для красоты вывода, чтобы не засорять чат 40 символами
-                    String hashPreview = packBuilder.getCurrentHash().substring(0, Math.min(10, packBuilder.getCurrentHash().length()));
-                    sender.sendMessage(ChatColor.GRAY + "Текущий хэш: " + hashPreview + "...");
-                }
+                player.sendMessage(ChatColor.YELLOW + "Отправляю актуальную версию ресурс-пака"
+                        + (vTarget != null ? " (" + vTarget + ")" : "") + "...");
+                VersionAdapter.sendPack(player, vUrl, vHash);
                 break;
 
             default:
                 sender.sendMessage(ChatColor.RED + "Неизвестная подкоманда. Используйте " + ChatColor.WHITE + "/rp");
                 break;
-
-            case "menu":
-                if (!(sender instanceof Player)) {
-                    sender.sendMessage(ChatColor.RED + "Меню доступно только в игре!");
-                    return true;
-                }
-                mt.pack.gui.SettingsMenu.open((Player) sender);
-                break;
         }
 
         return true;
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        if (!sender.hasPermission("packmt.admin")) {
+            return Collections.emptyList();
+        }
+
+        if (args.length == 1) {
+            return filterByPrefix(Arrays.asList("reload", "update"), args[0]);
+        }
+
+        if (args.length == 2 && args[0].equalsIgnoreCase("update")) {
+            return filterByPrefix(Collections.singletonList("all"), args[1]);
+        }
+
+        return Collections.emptyList();
+    }
+
+    private List<String> filterByPrefix(List<String> options, String prefix) {
+        List<String> result = new ArrayList<>();
+        String lower = prefix.toLowerCase();
+        for (String opt : options) {
+            if (opt.startsWith(lower)) {
+                result.add(opt);
+            }
+        }
+        return result;
     }
 }
