@@ -1,5 +1,5 @@
-name: Packmt
-version: 1.2.0
+name: PackMT
+version: 1.3.0
 main: mt.pack.PackMT
 api-version: '1.16'
 author: MT Studio
@@ -8,10 +8,10 @@ description: Умный менеджер и сборщик ресурс-пако
 commands:
   rp:
     description: Главная команда управления ресурс-паками
-    usage: /rp <reload|update [all]>
+    usage: /rp <reload|update [all]|status|preview|debug|report>
     aliases: [packmt]
 
 permissions:
   packmt.admin:
-    description: Разрешает использовать команду /rp reload
+    description: Разрешает использовать все команды управления PackMT (/rp)
     default: op

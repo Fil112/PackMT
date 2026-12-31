@@ -10,9 +10,9 @@ import mt.pack.util.ConfigManager;
 import org.bukkit.Bukkit;
 
 import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,6 +22,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -43,10 +44,14 @@ public class PackProtector {
         long start = System.currentTimeMillis();
         Map<String, String> textureMap = new HashMap<>();
         Map<String, String> modelMap = new HashMap<>();
+        int hiddenTextures = 0;
+        int hiddenModels = 0;
 
         try {
-            // 1. Собираем модели, на которые ссылаются overrides (1.16-1.21.3) и items/*.json (1.21.4+)
+            // 1. Собираем модели из overrides (1.16-1.21.3) и items/*.json (1.21.4+),
+            //    а также ванильные корневые модели, которые нельзя переименовывать
             Set<String> referencedMinecraftModels = collectReferencedMinecraftModels(assetsDir);
+            Set<String> protectedVanillaModels = collectProtectedVanillaModels(assetsDir);
 
             File[] namespaces = assetsDir.listFiles(File::isDirectory);
             if (namespaces == null) {
@@ -58,11 +63,11 @@ public class PackProtector {
                 String namespace = nsDir.getName();
                 boolean isVanillaNs = "minecraft".equals(namespace);
 
-                scrambleTextures(nsDir, namespace, isVanillaNs, textureMap);
-                scrambleModels(nsDir, namespace, isVanillaNs, referencedMinecraftModels, modelMap);
+                hiddenTextures += scrambleTextures(nsDir, namespace, isVanillaNs, textureMap);
+                hiddenModels += scrambleModels(nsDir, namespace, isVanillaNs, referencedMinecraftModels, protectedVanillaModels, modelMap);
             }
 
-            // 3. Проходимся по всем JSON и обновляем пути + сжимаем в одну строку
+            // 3. Проходимся по всем JSON и обновляем пути (не трогая тексты lang/sounds) + сжимаем в одну строку
             int patchedJsonCount = rewriteAndMinifyJsons(assetsDir, textureMap, modelMap);
 
             // 4. Чистим пустые папки, оставшиеся после переноса файлов
@@ -70,8 +75,8 @@ public class PackProtector {
 
             if (ConfigManager.isDebug()) {
                 Bukkit.getLogger().info("[DEBUG AntiLeak] Защита применена за " + (System.currentTimeMillis() - start) + " мс"
-                        + " | Скрыто текстур: " + (textureMap.size() / 2)
-                        + " | Скрыто моделей: " + (modelMap.size() / 2)
+                        + " | Скрыто текстур: " + hiddenTextures
+                        + " | Скрыто моделей: " + hiddenModels
                         + " | Обновлено JSON: " + patchedJsonCount);
             }
         } catch (Exception e) {
@@ -87,44 +92,101 @@ public class PackProtector {
             return refs;
         }
 
+        Path assetsRoot = assetsDir.toPath();
+        List<File> jsons;
         try (Stream<Path> stream = Files.walk(mcDir.toPath())) {
-            List<File> jsons = stream
+            jsons = stream
                     .map(Path::toFile)
-                    .filter(f -> f.isFile() && f.getName().endsWith(".json"))
+                    .filter(f -> f.isFile() && f.getName().toLowerCase(Locale.ROOT).endsWith(".json"))
                     .collect(Collectors.toList());
+        } catch (IOException ignored) {
+            return refs;
+        }
 
-            for (File jsonFile : jsons) {
-                try (FileReader reader = new FileReader(jsonFile)) {
-                    JsonElement root = JSON_PARSER.parse(reader);
-                    if (!root.isJsonObject()) continue;
-                    JsonObject obj = root.getAsJsonObject();
+        for (File jsonFile : jsons) {
+            String relFromAssets = assetsRoot.relativize(jsonFile.toPath()).toString().replace("\\", "/");
+            if (relFromAssets.startsWith("minecraft/lang/") || relFromAssets.equals("minecraft/sounds.json")) {
+                continue;
+            }
+            try (Reader reader = Files.newBufferedReader(jsonFile.toPath(), StandardCharsets.UTF_8)) {
+                JsonElement root = JSON_PARSER.parse(reader);
+                if (root == null || !root.isJsonObject()) continue;
+                JsonObject obj = root.getAsJsonObject();
 
-                    // старый формат overrides (CustomModelData)
-                    if (obj.has("overrides") && obj.get("overrides").isJsonArray()) {
-                        for (JsonElement el : obj.getAsJsonArray("overrides")) {
-                            if (el.isJsonObject() && el.getAsJsonObject().has("model")) {
-                                addNormalizedModelRef(el.getAsJsonObject().get("model").getAsString(), refs);
+                // старый формат overrides (CustomModelData)
+                if (obj.has("overrides") && obj.get("overrides").isJsonArray()) {
+                    for (JsonElement el : obj.getAsJsonArray("overrides")) {
+                        if (el.isJsonObject()) {
+                            JsonObject ov = el.getAsJsonObject();
+                            if (ov.has("model") && ov.get("model").isJsonPrimitive() && ov.get("model").getAsJsonPrimitive().isString()) {
+                                addNormalizedModelRef(ov.get("model").getAsString(), refs);
                             }
                         }
                     }
-
-                    // новый формат 1.21.4+ в assets/minecraft/items/*.json
-                    if (jsonFile.getAbsolutePath().replace("\\", "/").contains("/minecraft/items/")) {
-                        collectModelsRecursive(obj, refs);
-                    }
-                } catch (Exception ignored) {
                 }
+
+                // новый формат 1.21.4+ в assets/minecraft/items/*.json
+                if (relFromAssets.startsWith("minecraft/items/")) {
+                    collectModelsRecursive(obj, refs);
+                }
+            } catch (Exception ignored) {
             }
-        } catch (IOException ignored) {
         }
 
         return refs;
     }
 
+    private static Set<String> collectProtectedVanillaModels(File assetsDir) {
+        Set<String> protectedModels = new HashSet<>();
+        File mcDir = new File(assetsDir, "minecraft");
+        if (!mcDir.exists()) {
+            return protectedModels;
+        }
+
+        // Модели, совпадающие по имени с items/<name>.json (базовые ванильные предметы 1.21.4+)
+        File itemsDir = new File(mcDir, "items");
+        if (itemsDir.isDirectory()) {
+            Path itemsRoot = itemsDir.toPath();
+            try (Stream<Path> stream = Files.walk(itemsRoot)) {
+                stream.filter(Files::isRegularFile)
+                        .filter(p -> p.toString().toLowerCase(Locale.ROOT).endsWith(".json"))
+                        .forEach(p -> {
+                            String rel = itemsRoot.relativize(p).toString().replace("\\", "/");
+                            String base = rel.substring(0, rel.length() - 5);
+                            protectedModels.add("item/" + base);
+                        });
+            } catch (IOException ignored) {
+            }
+        }
+
+        // Модели, на которые напрямую ссылаются blockstates/*.json
+        File blockstatesDir = new File(mcDir, "blockstates");
+        if (blockstatesDir.isDirectory()) {
+            try (Stream<Path> stream = Files.walk(blockstatesDir.toPath())) {
+                List<File> bsFiles = stream
+                        .map(Path::toFile)
+                        .filter(f -> f.isFile() && f.getName().toLowerCase(Locale.ROOT).endsWith(".json"))
+                        .collect(Collectors.toList());
+                for (File f : bsFiles) {
+                    try (Reader reader = Files.newBufferedReader(f.toPath(), StandardCharsets.UTF_8)) {
+                        JsonElement root = JSON_PARSER.parse(reader);
+                        if (root != null) {
+                            collectModelsRecursive(root, protectedModels);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+
+        return protectedModels;
+    }
+
     private static void collectModelsRecursive(JsonElement el, Set<String> refs) {
         if (el.isJsonObject()) {
             JsonObject obj = el.getAsJsonObject();
-            if (obj.has("model") && obj.get("model").isJsonPrimitive()) {
+            if (obj.has("model") && obj.get("model").isJsonPrimitive() && obj.get("model").getAsJsonPrimitive().isString()) {
                 addNormalizedModelRef(obj.get("model").getAsString(), refs);
             }
             for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
@@ -142,10 +204,10 @@ public class PackProtector {
         refs.add(clean);
     }
 
-    private static void scrambleTextures(File nsDir, String namespace, boolean isVanillaNs, Map<String, String> textureMap) throws IOException {
+    private static int scrambleTextures(File nsDir, String namespace, boolean isVanillaNs, Map<String, String> textureMap) throws IOException {
         File texturesRoot = new File(nsDir, "textures");
         if (!texturesRoot.exists() || !texturesRoot.isDirectory()) {
-            return;
+            return 0;
         }
 
         Path rootPath = texturesRoot.toPath();
@@ -153,10 +215,11 @@ public class PackProtector {
         try (Stream<Path> stream = Files.walk(rootPath)) {
             pngFiles = stream
                     .map(Path::toFile)
-                    .filter(f -> f.isFile() && f.getName().endsWith(".png"))
+                    .filter(f -> f.isFile() && f.getName().toLowerCase(Locale.ROOT).endsWith(".png"))
                     .collect(Collectors.toList());
         }
 
+        int hiddenCount = 0;
         for (File png : pngFiles) {
             String relPath = rootPath.relativize(png.toPath()).toString().replace("\\", "/");
             String resPath = relPath.substring(0, relPath.length() - 4); // без .png
@@ -165,20 +228,30 @@ public class PackProtector {
             if (isVanillaNs && !resPath.startsWith("custom/") && !resPath.contains("/custom/")) {
                 continue;
             }
+            // не трогаем текстуры брони/экипировки и trim-палитр, т.к. на них ссылаются сокращенными путями
+            if (resPath.startsWith("entity/equipment/") || resPath.startsWith("trims/")
+                    || resPath.startsWith("models/armor/")) {
+                continue;
+            }
+
+            File mcmeta = new File(png.getParentFile(), png.getName() + ".mcmeta");
+            boolean hasMcmeta = mcmeta.isFile();
 
             String hashName = shortHash(namespace + ":tex:" + resPath);
             File targetPng = new File(texturesRoot, hashName + ".png");
-            while (targetPng.exists() && !targetPng.equals(png)) {
+            File targetMcmeta = new File(texturesRoot, hashName + ".png.mcmeta");
+            while ((targetPng.exists() && !targetPng.equals(png))
+                    || (hasMcmeta && targetMcmeta.exists() && !targetMcmeta.equals(mcmeta))) {
                 hashName = shortHash(hashName + "_1");
                 targetPng = new File(texturesRoot, hashName + ".png");
+                targetMcmeta = new File(texturesRoot, hashName + ".png.mcmeta");
             }
 
-            Files.move(png.toPath(), targetPng.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            if (!targetPng.equals(png)) {
+                Files.move(png.toPath(), targetPng.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
 
-            // если рядом лежит анимация .png.mcmeta — переносим следом
-            File mcmeta = new File(png.getParentFile(), png.getName() + ".mcmeta");
-            if (mcmeta.exists()) {
-                File targetMcmeta = new File(texturesRoot, hashName + ".png.mcmeta");
+            if (hasMcmeta && !targetMcmeta.equals(mcmeta)) {
                 Files.move(mcmeta.toPath(), targetMcmeta.toPath(), StandardCopyOption.REPLACE_EXISTING);
             }
 
@@ -187,14 +260,17 @@ public class PackProtector {
             if (isVanillaNs) {
                 textureMap.put(resPath, newFull);
             }
+            hiddenCount++;
         }
+        return hiddenCount;
     }
 
-    private static void scrambleModels(File nsDir, String namespace, boolean isVanillaNs,
-                                       Set<String> referencedMinecraftModels, Map<String, String> modelMap) throws IOException {
+    private static int scrambleModels(File nsDir, String namespace, boolean isVanillaNs,
+                                      Set<String> referencedMinecraftModels, Set<String> protectedVanillaModels,
+                                      Map<String, String> modelMap) throws IOException {
         File modelsRoot = new File(nsDir, "models");
         if (!modelsRoot.exists() || !modelsRoot.isDirectory()) {
-            return;
+            return 0;
         }
 
         Path rootPath = modelsRoot.toPath();
@@ -202,19 +278,23 @@ public class PackProtector {
         try (Stream<Path> stream = Files.walk(rootPath)) {
             modelFiles = stream
                     .map(Path::toFile)
-                    .filter(f -> f.isFile() && f.getName().endsWith(".json"))
+                    .filter(f -> f.isFile() && f.getName().toLowerCase(Locale.ROOT).endsWith(".json"))
                     .collect(Collectors.toList());
         }
 
+        int hiddenCount = 0;
         for (File modelFile : modelFiles) {
             String relPath = rootPath.relativize(modelFile.toPath()).toString().replace("\\", "/");
             String resPath = relPath.substring(0, relPath.length() - 5); // без .json
 
             if (isVanillaNs) {
                 boolean isCustomFolder = resPath.startsWith("custom/") || resPath.contains("/custom/");
-                boolean isReferencedChild = referencedMinecraftModels.contains(resPath);
-                if (!isCustomFolder && !isReferencedChild) {
-                    continue;
+                if (!isCustomFolder) {
+                    boolean isReferencedChild = referencedMinecraftModels.contains(resPath);
+                    boolean isProtectedRoot = protectedVanillaModels.contains(resPath) || hasOverridesArray(modelFile);
+                    if (!isReferencedChild || isProtectedRoot) {
+                        continue;
+                    }
                 }
             }
 
@@ -225,37 +305,60 @@ public class PackProtector {
                 targetJson = new File(modelsRoot, hashName + ".json");
             }
 
-            Files.move(modelFile.toPath(), targetJson.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            if (!targetJson.equals(modelFile)) {
+                Files.move(modelFile.toPath(), targetJson.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
 
             String newFull = namespace + ":" + hashName;
             modelMap.put(namespace + ":" + resPath, newFull);
             if (isVanillaNs) {
                 modelMap.put(resPath, newFull);
             }
+            hiddenCount++;
         }
+        return hiddenCount;
+    }
+
+    private static boolean hasOverridesArray(File modelFile) {
+        try (Reader reader = Files.newBufferedReader(modelFile.toPath(), StandardCharsets.UTF_8)) {
+            JsonElement root = JSON_PARSER.parse(reader);
+            if (root != null && root.isJsonObject()) {
+                JsonObject obj = root.getAsJsonObject();
+                return obj.has("overrides") && obj.get("overrides").isJsonArray();
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     private static int rewriteAndMinifyJsons(File assetsDir, Map<String, String> textureMap, Map<String, String> modelMap) throws IOException {
+        Path assetsRoot = assetsDir.toPath();
         List<File> allJsons;
-        try (Stream<Path> stream = Files.walk(assetsDir.toPath())) {
+        try (Stream<Path> stream = Files.walk(assetsRoot)) {
             allJsons = stream
                     .map(Path::toFile)
-                    .filter(f -> f.isFile() && f.getName().endsWith(".json"))
+                    .filter(f -> f.isFile() && f.getName().toLowerCase(Locale.ROOT).endsWith(".json"))
                     .collect(Collectors.toList());
         }
 
         int count = 0;
         for (File jsonFile : allJsons) {
+            String relPath = assetsRoot.relativize(jsonFile.toPath()).toString().replace("\\", "/");
+            boolean skipRefRewrite = relPath.contains("/lang/") || relPath.endsWith("/sounds.json");
+
             try {
                 JsonElement root;
-                try (FileReader reader = new FileReader(jsonFile)) {
+                try (Reader reader = Files.newBufferedReader(jsonFile.toPath(), StandardCharsets.UTF_8)) {
                     root = JSON_PARSER.parse(reader);
                 }
+                if (root == null) {
+                    continue;
+                }
 
-                JsonElement updated = replaceRefsInElement(root, textureMap, modelMap);
+                JsonElement updated = skipRefRewrite ? root : replaceRefsInElement(root, textureMap, modelMap);
 
-                // пишем компактным Gson без отступов
-                try (FileWriter writer = new FileWriter(jsonFile)) {
+                // пишем компактным Gson без отступов в UTF-8
+                try (Writer writer = Files.newBufferedWriter(jsonFile.toPath(), StandardCharsets.UTF_8)) {
                     COMPACT_GSON.toJson(updated, writer);
                 }
                 count++;

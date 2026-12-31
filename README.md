@@ -6,7 +6,7 @@
 
 *Разработано **MT Studio** • Поддержка Spigot / Paper / Purpur 1.16.5 — 1.21+ / 26.x*
 
-[![Version](https://img.shields.io/badge/version-1.2.0-ff7e5f?style=for-the-badge)](https://github.com/Fil112/PackMT/releases)
+[![Version](https://img.shields.io/badge/version-1.3.0-ff7e5f?style=for-the-badge)](https://github.com/Fil112/PackMT/releases)
 [![Java](https://img.shields.io/badge/Java-8%2B-007396?style=for-the-badge&logo=openjdk&logoColor=white)](https://adoptium.net/)
 [![API](https://img.shields.io/badge/Spigot%20API-1.16.5%2B-f5af19?style=for-the-badge)](https://www.spigotmc.org/)
 [![Build](https://img.shields.io/badge/Build-Maven-C71A36?style=for-the-badge&logo=apachemaven&logoColor=white)](pom.xml)
@@ -42,8 +42,6 @@
 | 💾 **Авто-бэкапы и ротация** | Копирование прошлых рабочих сборок в `backups/` с UTC-меткой времени и лимитом `max-backups`. |
 | 🔌 **Bridge API** | Публичный интерфейс `PackMTApi` в `ServicesManager`, события `PackBuildCompleteEvent`, `PackSentEvent`, `PackStatusChangeEvent`, JSON-снимки и регистрация внешних слоёв. |
 
-> **Примечание:** функции из ветки **v1.3.0** (обфускация ZIP, токены `/dl/<token>`, AES-256-GCM экспорт, Smart Merge массивов, валидатор, `watch-mode`, Bedrock-фильтр, Bridge API и новые подкоманды `/rp`) готовятся к ближайшему релизу — актуальный статус см. в [RoadMap.md](RoadMap.md).
-
 ---
 
 ## 🚀 Установка
@@ -65,7 +63,7 @@ cd PackMT
 mvn -B clean package -DskipTests
 ```
 
-Собранный плагин появится в `target/PackMT-1.2.0.jar`.
+Собранный плагин появится в `target/PackMT-1.3.0.jar`.
 
 </details>
 

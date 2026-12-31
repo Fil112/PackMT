@@ -6,14 +6,60 @@ settings:
   http-port: 8080 # Порт для локального HTTP сервера (раздача ресурс-пака)
 
   # Внешний IP или домен сервера для скачивания пака.
-  # ВАЖНО: Если тестируете на локальном сервере - оставьте http://127.0.0.1
-  # Если ставите на хостинг - укажите IP хостинга, например http://192.168.0.1
-  # Узнать IP хостинга - https://2ip.ru/whois/
+  # Если указать порт вручную (http://example.com:8080) или https:// — порт добавлен не будет.
   host-url: "http://127.0.0.1"
-  auto-backup: true # Нужно ли делать бэкап старого архива перед пересборкой
-  debug: false # Максимально подробные логи (HTTP-запросы, тайминги сборки, статусы клиентов)
-  dropbox-emulation: false # Эмуляция скачивания как с Dropbox (/s/pack.zip?dl=1, редиректы, CDN-заголовки)
-  anti-leak: false # Защита пака: хэширование путей текстур/моделей и минификация JSON
+
+  auto-backup: true            # Делать ли бэкап старых архивов перед пересборкой
+  max-backups: 10              # Максимум файлов в backups/ (0 — без лимита)
+  debug: false                 # Подробные логи (HTTP-запросы, тайминги, статусы клиентов)
+  dropbox-emulation: false     # Эмуляция скачивания как с Dropbox (/s/pack.zip?dl=1)
+  anti-leak: false             # Хэширование путей текстур/моделей и минификация JSON
+  auto-discover: false         # Автоматически подхватывать все паки из sources/, даже если их нет в active-packs
+  smart-merge-arrays: true     # Умное объединение массивов (font providers, atlases sources, models overrides)
+  validate-pack: true          # Проверка JSON, дубликатов custom_model_data, отсутствующих parent и лимитов размера
+  watch-mode: false            # Авто-пересборка при изменении файлов в sources/ (polling + дебаунс)
+  bypass-bedrock: true         # Не отправлять Java-пак Bedrock-игрокам (через Floodgate/Geyser)
+  http-rate-limit-per-minute: 30 # Лимит HTTP-запросов в минуту с одного IP (0 — без лимита)
+  cache-etag: true             # Поддержка ETag / If-None-Match (304 Not Modified)
+  discord-webhook: ""          # Опциональный Discord Webhook для уведомлений о сборках, ошибках и абузе
+
+# Настройки выдачи пака игрокам
+delivery:
+  required: false              # Обязательный пак (на клиентах 1.20.3+ через addResourcePack)
+  prompt: "&aРесурс-пак сервера" # Текст в окне подтверждения (поддерживаются & и &#RRGGBB)
+  kick-on-decline: false       # Кикать ли игрока при отклонении пака
+  decline-message: "&cДля игры на этом сервере требуется ресурс-пак!"
+  retry-on-fail: 1             # Сколько раз автоматически повторить отправку при FAILED_DOWNLOAD
+
+# Расширенная защита от скачивания и вскрытия (тумблеры)
+anti-leak-options:
+  # Обфускация ZIP-архива (порча CRC в Central Directory + обнуление дат).
+  # ВАЖНО: обычный парольный ZIP (ZipCrypto/AES) клиент Minecraft НЕ умеет расшифровывать!
+  # Этот режим совместим с ZipFile и ZipInputStream в Java, но ломает обычные архиваторы.
+  zip-obfuscation: false
+  normalize-timestamps: true   # Обнулять время/дату файлов внутри архива
+  token-protection: false      # Одноразовые/временные ссылки /dl/<token> с привязкой к IP (закрывает /download)
+  token-ttl-seconds: 60        # Время жизни токена в секундах
+  token-max-uses: 3            # Максимум GET-запросов на один токен (0 — без лимита в пределах TTL)
+  block-non-mc-ua: false       # Блокировать HTTP-запросы не от клиента Minecraft (User-Agent != Minecraft*)
+
+# Интеграция и API для плагина-моста между проектами
+bridge-api:
+  enabled: true                # Регистрировать PackMTApi в ServicesManager и отправлять события
+  export-encrypted-zip: false  # Создавать зашифрованный AES-256-GCM контейнер builds/bridge_export.enc
+  export-password: ""          # Пароль для AES-256-GCM шифрования (обязателен при export-encrypted-zip: true)
+
+# Файлы и папки, которые будут игнорироваться при сборке (glob-маски)
+exclude:
+  - ".DS_Store"
+  - "Thumbs.db"
+  - "desktop.ini"
+  - "__MACOSX/**"
+  - "*.psd"
+  - "*.xcf"
+  - "*.bbmodel"
+  - "*.bak"
+  - "*.txt"
 
 # Приоритет загрузки исходников (из папки sources/)
 # Чем НИЖЕ пак в списке, тем ВЫШЕ его приоритет (он перезапишет файлы верхних)

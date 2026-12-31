@@ -31,7 +31,12 @@ public class VersionResolver {
 
         Matcher m = Pattern.compile("(\\d+\\.\\d+(?:\\.\\d+)?)").matcher(Bukkit.getBukkitVersion());
         if (m.find()) {
-            serverProtocol = versionToProtocol(m.group(1));
+            int detected = versionToProtocol(m.group(1));
+            if (detected > 0) {
+                serverProtocol = detected;
+            } else {
+                Bukkit.getLogger().warning("[PackMT] Неизвестная версия ядра '" + m.group(1) + "', используется fallback-протокол " + serverProtocol);
+            }
         }
     }
 
@@ -66,14 +71,14 @@ public class VersionResolver {
         List<String> rangeMatches = new ArrayList<>();
 
         for (String target : availableTargets) {
-            if (target.contains("-") || target.endsWith("+")) {
+            if (isRangeRule(target)) {
                 rangeMatches.add(target);
             } else {
                 exactMatches.add(target);
             }
         }
 
-        // 1. Точное совпадение (важно для 1.16.4 и 1.16.5 — у них общий протокол 754)
+        // 1. Точное совпадение
         for (String target : exactMatches) {
             if (matchesRule(playerProto, target)) {
                 return target;
@@ -90,10 +95,25 @@ public class VersionResolver {
         return null;
     }
 
-    public static boolean matchesRule(int protocol, String rule) {
+    private static boolean isRangeRule(String rule) {
         String clean = rule.trim();
         if (clean.endsWith("+")) {
-            int minProto = versionToProtocol(clean.substring(0, clean.length() - 1));
+            return versionToProtocol(clean.substring(0, clean.length() - 1).trim()) > 0;
+        }
+        if (clean.contains("-")) {
+            String[] parts = clean.split("-", 2);
+            return versionToProtocol(parts[0].trim()) > 0 && versionToProtocol(parts[1].trim()) > 0;
+        }
+        return false;
+    }
+
+    public static boolean matchesRule(int protocol, String rule) {
+        if (protocol <= 0 || rule == null) {
+            return false;
+        }
+        String clean = rule.trim();
+        if (clean.endsWith("+")) {
+            int minProto = versionToProtocol(clean.substring(0, clean.length() - 1).trim());
             return minProto > 0 && protocol >= minProto;
         }
 
@@ -110,18 +130,23 @@ public class VersionResolver {
 
     /**
      * Вычисляет нужный pack_format для pack.mcmeta по имени версии/диапазона.
+     * Возвращает -1, если версия не распознана.
      */
     public static int resolvePackFormat(String rule) {
+        if (rule == null) {
+            return -1;
+        }
         String clean = rule.trim();
         String sampleVersion = clean;
         if (clean.endsWith("+")) {
-            sampleVersion = clean.substring(0, clean.length() - 1);
+            sampleVersion = clean.substring(0, clean.length() - 1).trim();
         } else if (clean.contains("-")) {
             String[] parts = clean.split("-", 2);
             sampleVersion = parts[1].trim();
         }
 
         int proto = versionToProtocol(sampleVersion);
+        if (proto <= 0) return -1;   // неизвестная версия
         if (proto <= 736) return 5;  // 1.16 - 1.16.1
         if (proto <= 754) return 6;  // 1.16.2 - 1.16.5
         if (proto <= 756) return 7;  // 1.17 - 1.17.1
@@ -141,6 +166,32 @@ public class VersionResolver {
         if (proto == 772) return 64; // 1.21.7 - 1.21.8
         if (proto == 773) return 69; // 1.21.9 - 1.21.10
         return 75;                   // 1.21.11+
+    }
+
+    /**
+     * Возвращает диапазон supported_formats [min, max] для диапазонов и открытых правил (1.20.2+).
+     * Возвращает null, если правило точное или не распознано.
+     */
+    public static int[] resolveSupportedFormatRange(String rule) {
+        if (rule == null) {
+            return null;
+        }
+        String clean = rule.trim();
+        int minFormat = -1;
+        int maxFormat = -1;
+        if (clean.endsWith("+")) {
+            String start = clean.substring(0, clean.length() - 1).trim();
+            minFormat = resolvePackFormat(start);
+            maxFormat = 75;
+        } else if (clean.contains("-")) {
+            String[] parts = clean.split("-", 2);
+            minFormat = resolvePackFormat(parts[0].trim());
+            maxFormat = resolvePackFormat(parts[1].trim());
+        }
+        if (minFormat > 0 && maxFormat > 0 && maxFormat >= minFormat && maxFormat >= 18) {
+            return new int[]{Math.min(minFormat, maxFormat), Math.max(minFormat, maxFormat)};
+        }
+        return null;
     }
 
     public static int versionToProtocol(String ver) {

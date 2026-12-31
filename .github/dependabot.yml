@@ -1,0 +1,15 @@
+version: 2
+updates:
+  - package-ecosystem: "maven"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    ignore:
+      # Java 8 / Spigot 1.16.5 API compatibility
+      - dependency-name: "org.spigotmc:spigot-api"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "commons-io:commons-io"
+        update-types: ["version-update:semver-major"]

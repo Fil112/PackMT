@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 🗺️ Дорожная карта (RoadMap)
+    url: https://github.com/Fil112/PackMT/blob/main/RoadMap.md
+    about: Посмотрите запланированные функции и статус версий.
+  - name: 📦 Репозиторий PackMT
+    url: https://github.com/Fil112/PackMT
+    about: Основная страница проекта и релизы.

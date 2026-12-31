@@ -1,0 +1,74 @@
+name: 🐛 Сообщить о баге (Bug Report)
+description: Нашли ошибку, падение или проблему с загрузкой ресурс-пака в PackMT?
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за помощь в улучшении **PackMT**! Пожалуйста, заполните форму как можно подробнее.
+
+  - type: input
+    id: plugin_version
+    attributes:
+      label: Версия PackMT
+      placeholder: "например, 1.2.0"
+    validations:
+      required: true
+
+  - type: input
+    id: server_core
+    attributes:
+      label: Ядро и версия сервера
+      placeholder: "например, Paper 1.21.4 / Purpur 1.20.4 / Spigot 1.16.5"
+    validations:
+      required: true
+
+  - type: input
+    id: client_and_java
+    attributes:
+      label: Версия клиента Minecraft и Java
+      placeholder: "например, клиент 1.21.4 (ViaVersion), Java 21"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: enabled_features
+    attributes:
+      label: Активные режимы / модули
+      options:
+        - label: Anti-Leak (`anti-leak: true`)
+        - label: Обфускация ZIP (`zip-obfuscation: true`)
+        - label: Токены загрузки (`token-protection: true`)
+        - label: Эмуляция Dropbox (`dropbox-emulation: true`)
+        - label: Мультиверсионность (`sources/versions/`)
+        - label: ViaVersion
+        - label: Floodgate / Geyser
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание проблемы
+      description: Что пошло не так?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги для воспроизведения
+      placeholder: |
+        1. Положить пак в sources/ ...
+        2. Выполнить `/rp reload` ...
+        3. Зайти на сервер и получить ошибку ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи / Stacktrace / builds/last-report.txt
+      description: Вставьте ошибки из консоли (с включённым `/rp debug on` при возможности; пароли, webhook и IP предварительно скройте!).
+      render: text
+    validations:
+      required: false
